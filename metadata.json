@@ -1,0 +1,6 @@
+{
+  "name": "Bel Sekolah Otomatis",
+  "description": "Sistem Bel Sekolah Otomatis dan Pengumuman Suara berbasis Web Audio & Text-To-Speech dengan Manajemen Jadwal Pelajaran.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
