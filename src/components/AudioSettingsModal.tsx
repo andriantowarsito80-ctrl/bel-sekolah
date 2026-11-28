@@ -131,7 +131,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           langHint: 'id',
           announcerStyle: 'airport',
           genderPreference: currentGenderPref,
-          allowBrowserFallback: false,
+          allowBrowserFallback: true,
           onError: (msg) => setTtsError(msg),
         }
       );
@@ -158,7 +158,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           langHint: 'id',
           announcerStyle: currentStyle,
           genderPreference: currentGenderPref,
-          allowBrowserFallback: false,
+          allowBrowserFallback: true,
           onError: (msg) => setTtsError(msg),
         }
       );
@@ -185,7 +185,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           langHint: 'en',
           announcerStyle: currentStyle,
           genderPreference: currentGenderPref,
-          allowBrowserFallback: false,
+          allowBrowserFallback: true,
           onError: (msg) => setTtsError(msg),
         }
       );
@@ -220,7 +220,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           enablePagingChime: settings.enablePagingChime,
           includeTimeToAnnouncement: settings.includeTimeToAnnouncement,
           timeAnnouncementDelaySeconds: settings.timeAnnouncementDelaySeconds,
-          allowBrowserFallback: false,
+          allowBrowserFallback: true,
           onError: (msg) => setTtsError(msg),
         },
         'Attention please. The first lesson is about to begin. Please be seated in your classroom. Thank you.',

@@ -139,8 +139,7 @@ async function createServer() {
           : 'Zephyr';
 
       const stylePrompt = buildStylePrompt(normalizedLang, announcerStyle, gender);
-      const modelName = 'gemini-3.8-flash-lite-tts';
-      const cacheKey = `${modelName}|${resolvedVoice}|${normalizedLang}|${announcerStyle}|${gender}|${cleanText}`;
+      const cacheKey = `v1|${resolvedVoice}|${normalizedLang}|${announcerStyle}|${gender}|${cleanText}`;
 
       const memCached = ttsCache.get(cacheKey);
       if (memCached) {
@@ -174,38 +173,64 @@ async function createServer() {
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: [
-          {
-            role: 'user',
-            parts: [
+      const candidateModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+      let base64Audio: string | undefined;
+      let mimeType = 'audio/wav';
+      let lastErr: unknown = null;
+
+      for (const modelName of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
               {
-                text: cleanText,
-                speechMetadata: {
-                  style: stylePrompt,
-                },
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanText,
+                    speechMetadata: {
+                      style: stylePrompt,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: resolvedVoice,
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: resolvedVoice,
+                  },
+                },
               },
             },
-          },
-        },
-      });
+          });
 
-      const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      const base64Audio = inlineData?.data;
-      const mimeType = inlineData?.mimeType || 'audio/wav';
+          const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          if (inlineData?.data) {
+            base64Audio = inlineData.data;
+            mimeType = inlineData.mimeType || 'audio/wav';
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+          const errMsg = (err as { message?: string })?.message || '';
+          const errStatus = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+          const isQuota =
+            errStatus === 429 ||
+            errMsg.includes('"code":429') ||
+            errMsg.includes('RESOURCE_EXHAUSTED') ||
+            errMsg.includes('quota');
+          if (!isQuota) {
+            throw err;
+          }
+          // Try next TTS model bucket if 429
+        }
+      }
 
       if (!base64Audio) {
+        if (lastErr) throw lastErr;
         res.status(502).json({
           error: 'Model TTS tidak mengembalikan data audio.',
         });

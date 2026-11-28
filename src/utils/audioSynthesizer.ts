@@ -998,6 +998,58 @@ function playWavBlobWithPaProcessor(
 }
 
 const inFlightTtsRequests = new Map<string, Promise<Blob>>();
+const IDB_NAME = 'sman1-ai-tts-db';
+const IDB_STORE = 'audio_clips';
+
+function openTtsDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readClientIdbCache(key: string): Promise<Blob | null> {
+  try {
+    const db = await openTtsDb();
+    if (!db) return null;
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeClientIdbCache(key: string, blob: Blob): Promise<void> {
+  try {
+    const db = await openTtsDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(blob, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
 
 async function fetchAiWavBlob(
   text: string,
@@ -1013,7 +1065,7 @@ async function fetchAiWavBlob(
     options.aiVoicePreset ||
     (options.genderPreference === 'male' ? 'Charon' : 'Zephyr');
 
-  const cacheKey = `${resolvedVoice}|${options.langHint}|${options.announcerStyle}|${options.genderPreference}|${formattedText}`;
+  const cacheKey = `v1|${resolvedVoice}|${options.langHint}|${options.announcerStyle}|${options.genderPreference}|${formattedText}`;
   const cachedBlob = aiAudioBlobCache.get(cacheKey);
   if (cachedBlob) return cachedBlob;
 
@@ -1021,20 +1073,34 @@ async function fetchAiWavBlob(
   if (existingInFlight) return existingInFlight;
 
   const requestPromise = (async () => {
-    const response = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: formattedText,
-        lang: options.langHint,
-        voiceName: resolvedVoice,
-        announcerStyle: options.announcerStyle,
-        gender: options.genderPreference,
-      }),
-    });
+    const idbBlob = await readClientIdbCache(cacheKey);
+    if (idbBlob) {
+      aiAudioBlobCache.set(cacheKey, idbBlob);
+      return idbBlob;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: formattedText,
+          lang: options.langHint,
+          voiceName: resolvedVoice,
+          announcerStyle: options.announcerStyle,
+          gender: options.genderPreference,
+        }),
+      });
+    } catch {
+      throw new Error('Tidak dapat menjangkau server AI Announcer (periksa koneksi atau pastikan server aktif).');
+    }
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data?.audioBase64) {
+      if (response.status === 404) {
+        throw new Error('Endpoint /api/tts tidak ditemukan (404). Pastikan aplikasi dijalankan melalui server penuh (npm run dev / node server.ts).');
+      }
       throw new Error(data?.error || `Gagal menghubungi server AI Announcer (${response.status}).`);
     }
 
@@ -1044,6 +1110,7 @@ async function fetchAiWavBlob(
       if (oldestKey) aiAudioBlobCache.delete(oldestKey);
     }
     aiAudioBlobCache.set(cacheKey, wavBlob);
+    void writeClientIdbCache(cacheKey, wavBlob);
     return wavBlob;
   })().finally(() => {
     inFlightTtsRequests.delete(cacheKey);
@@ -1324,18 +1391,31 @@ export async function playFullBellSequence(
   const hasIdContent = Boolean(rawTextId || timePhraseId);
   const hasEnContent = Boolean(rawTextEn || timePhraseEn);
 
+  // When using AI Announcer with short pause (<= 1.0s), combine time + announcement into one natural clip to save 50% API quota & avoid mid-speech delay
+  const combineTimeAndText = voiceEngine === 'ai-announcer' && pauseDelayMs <= 1000;
+  const combinedIdText = combineTimeAndText && timePhraseId && rawTextId ? `${timePhraseId} ... ${rawTextId}` : '';
+  const mainEn = rawTextEn || (mode === 'en' ? rawTextId : '');
+  const combinedEnText = combineTimeAndText && timePhraseEn && mainEn ? `${timePhraseEn} ... ${mainEn}` : '';
+
   // Prefetch AI TTS clips in parallel WHILE the bell chime rings so speech starts immediately
   if (voiceEngine === 'ai-announcer') {
     const prefetchStyle: AnnouncerStyle = activeStyle === 'custom' ? 'airport' : activeStyle;
     const toPrefetch: Array<{ text: string; lang: 'id' | 'en' }> = [];
     if (mode !== 'en') {
-      if (timePhraseId) toPrefetch.push({ text: timePhraseId, lang: 'id' });
-      if (rawTextId) toPrefetch.push({ text: rawTextId, lang: 'id' });
+      if (combinedIdText) {
+        toPrefetch.push({ text: combinedIdText, lang: 'id' });
+      } else {
+        if (timePhraseId) toPrefetch.push({ text: timePhraseId, lang: 'id' });
+        if (rawTextId) toPrefetch.push({ text: rawTextId, lang: 'id' });
+      }
     }
     if (mode !== 'id') {
-      const mainEn = rawTextEn || (mode === 'en' ? rawTextId : '');
-      if (timePhraseEn) toPrefetch.push({ text: timePhraseEn, lang: 'en' });
-      if (mainEn) toPrefetch.push({ text: mainEn, lang: 'en' });
+      if (combinedEnText) {
+        toPrefetch.push({ text: combinedEnText, lang: 'en' });
+      } else {
+        if (timePhraseEn) toPrefetch.push({ text: timePhraseEn, lang: 'en' });
+        if (mainEn) toPrefetch.push({ text: mainEn, lang: 'en' });
+      }
     }
     for (const item of toPrefetch) {
       void fetchAiWavBlob(item.text, {
@@ -1371,6 +1451,16 @@ export async function playFullBellSequence(
 
   // Helper to speak Indonesian sequence (Time -> Configured Short Pause -> Notification)
   const speakIndonesianPart = async () => {
+    if (combinedIdText) {
+      await speakAnnouncement(combinedIdText, {
+        ...commonVoiceOpts,
+        voiceName: voiceIdName,
+        speed: speedId,
+        langHint: 'id',
+      });
+      return;
+    }
+
     if (timePhraseId) {
       await speakAnnouncement(timePhraseId, {
         ...commonVoiceOpts,
@@ -1396,7 +1486,15 @@ export async function playFullBellSequence(
 
   // Helper to speak English sequence (Time -> Configured Short Pause -> Notification)
   const speakEnglishPart = async () => {
-    const mainEn = rawTextEn || (mode === 'en' ? rawTextId : '');
+    if (combinedEnText) {
+      await speakAnnouncement(combinedEnText, {
+        ...commonVoiceOpts,
+        voiceName: voiceEnName,
+        speed: speedEn,
+        langHint: 'en',
+      });
+      return;
+    }
 
     if (timePhraseEn) {
       await speakAnnouncement(timePhraseEn, {
