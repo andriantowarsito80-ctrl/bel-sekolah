@@ -1,6 +1,55 @@
-import { SoundTone, LanguageMode, AnnouncerStyle, VoiceGenderPreference } from '../types';
+import { SoundTone, LanguageMode, AnnouncerStyle, VoiceGenderPreference, VoiceEngineType, AiVoicePreset } from '../types';
 
 let audioCtx: AudioContext | null = null;
+let cachedTerminalImpulse: AudioBuffer | null = null;
+let activeHtmlAudio: HTMLAudioElement | null = null;
+let activeHtmlAudioCleanup: (() => void) | null = null;
+
+// Client-side WAV Blob cache so repeated school bells play instantaneously
+const aiAudioBlobCache = new Map<string, Blob>();
+const MAX_CLIENT_AUDIO_CACHE = 80;
+
+export interface AiVoicePresetInfo {
+  id: AiVoicePreset;
+  label: string;
+  gender: 'female' | 'male';
+  description: string;
+  recommended?: boolean;
+}
+
+export const AI_VOICE_PRESETS: AiVoicePresetInfo[] = [
+  {
+    id: 'Zephyr',
+    label: '👩 Zephyr — Penyiar Wanita Muda & Hangat',
+    gender: 'female',
+    description: 'Karakter lembut, jernih, ramah & artikulasi seperti penyiar Bandara pada video.',
+    recommended: true,
+  },
+  {
+    id: 'Kore',
+    label: '👩 Kore — Penyiar Wanita Tenang & Berwibawa',
+    gender: 'female',
+    description: 'Intonasi tenang, elegan, dan resmi untuk pengumuman sekolah.',
+  },
+  {
+    id: 'Charon',
+    label: '👨 Charon — Penyiar Pria Berat & Tegas',
+    gender: 'male',
+    description: 'Suara pria berwibawa dan mantap untuk apel atau upacara.',
+  },
+  {
+    id: 'Fenrir',
+    label: '👨 Fenrir — Penyiar Pria Resmi & Lugas',
+    gender: 'male',
+    description: 'Suara pria jernih dan terstruktur untuk pemberitahuan umum.',
+  },
+  {
+    id: 'Puck',
+    label: '👨 Puck — Penyiar Pria Dinamis',
+    gender: 'male',
+    description: 'Suara pria ringan, cepat tanggap, dan modern.',
+  },
+];
 
 function getAudioContext(): AudioContext {
   if (!audioCtx) {
@@ -14,37 +63,93 @@ function getAudioContext(): AudioContext {
 }
 
 /**
+ * Generates a realistic, smooth Airport/School PA Hall Impulse Response
+ * for subtle terminal broadcast warmth without muddying speech.
+ */
+function getTerminalReverbBuffer(ctx: AudioContext): AudioBuffer {
+  if (cachedTerminalImpulse && cachedTerminalImpulse.sampleRate === ctx.sampleRate) {
+    return cachedTerminalImpulse;
+  }
+  const duration = 0.65;
+  const sampleRate = ctx.sampleRate;
+  const length = Math.floor(sampleRate * duration);
+  const impulse = ctx.createBuffer(2, length, sampleRate);
+
+  for (let channel = 0; channel < 2; channel++) {
+    const data = impulse.getChannelData(channel);
+    let lpState = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / sampleRate;
+      // Short pre-delay (~18ms) then smooth exponential decay
+      if (t < 0.018) {
+        data[i] = 0;
+        continue;
+      }
+      const env = Math.pow(1 - i / length, 2.8);
+      const white = (Math.random() * 2 - 1) * env;
+      // Gentle low-pass damping so terminal echo sounds warm, not metallic
+      lpState = lpState * 0.72 + white * 0.28;
+      data[i] = lpState * 0.55;
+    }
+  }
+  cachedTerminalImpulse = impulse;
+  return impulse;
+}
+
+/**
+ * Stops any currently playing speech (both AI Audio and Browser SpeechSynthesis)
+ */
+export function stopCurrentSpeech(): void {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+  if (activeHtmlAudioCleanup) {
+    activeHtmlAudioCleanup();
+    activeHtmlAudioCleanup = null;
+  }
+  if (activeHtmlAudio) {
+    try {
+      activeHtmlAudio.pause();
+      activeHtmlAudio.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeHtmlAudio = null;
+  }
+}
+
+/**
  * Announcer Style presets configuration
  */
 export const ANNOUNCER_STYLE_CONFIG: Record<
   AnnouncerStyle,
   { name: string; description: string; speed: number; pitch: number; tag: string }
 > = {
+  airport: {
+    name: 'Penyiar Bandara & PA Elegan (Gaya Video)',
+    description: 'Intonasi tenang, hangat, jeda anggun, & berwibawa seperti pengumuman bandara pada video.',
+    speed: 0.96,
+    pitch: 1.03,
+    tag: 'Seperti Video',
+  },
   formal: {
     name: 'Penyiar Resmi & Protokoler',
     description: 'Suara resmi, berwibawa, artikulasi lugas dan sopan untuk sekolah.',
-    speed: 0.92,
+    speed: 0.95,
     pitch: 1.0,
-    tag: 'Rekomendasi',
-  },
-  airport: {
-    name: 'Penyiar Bandara & PA Elegan',
-    description: 'Intonasi tenang, jeda luas, elegan, dan jelas di ruangan besar.',
-    speed: 0.88,
-    pitch: 1.03,
-    tag: 'Jernih & Elegan',
+    tag: 'Resmi Sekolah',
   },
   radio: {
     name: 'Penyiar Berita & Radio Broadcast',
     description: 'Dinamis, tegas, jernih, dan artikulasi tempo mantap.',
-    speed: 0.98,
+    speed: 1.0,
     pitch: 0.98,
     tag: 'Tegas & Dinamis',
   },
   gentle: {
     name: 'Penyiar Ramah & Menenangkan',
     description: 'Nada hangat, bersahabat, dan nyaman didengar untuk peserta didik.',
-    speed: 0.88,
+    speed: 0.92,
     pitch: 1.05,
     tag: 'Hangat & Ramah',
   },
@@ -106,7 +211,7 @@ function playWestminsterChime(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, freq, startTime, 3.0, masterVolume * 0.75, 2.2);
   });
 
-  return (notes.length * (noteDuration + gap)) + 2.5;
+  return (notes.length * (noteDuration + gap)) + 0.65;
 }
 
 /**
@@ -145,7 +250,7 @@ function playClassicBell(ctx: AudioContext, masterVolume: number): number {
     osc2.stop(startTime + 0.12);
   }
 
-  return totalDuration + 1.0;
+  return totalDuration + 0.25;
 }
 
 /**
@@ -162,7 +267,7 @@ function playJapaneseChime(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, freq, startTime, 3.2, masterVolume * 0.8, 2.5);
   });
 
-  return (notes.length * step) + 2.5;
+  return (notes.length * step) + 0.65;
 }
 
 /**
@@ -204,7 +309,7 @@ function playGamelanGong(ctx: AudioContext, masterVolume: number): number {
     });
   });
 
-  return 6.0;
+  return 4.3;
 }
 
 /**
@@ -233,7 +338,7 @@ function playDigitalBeep(ctx: AudioContext, masterVolume: number): number {
     osc.stop(startTime + duration + 0.15);
   });
 
-  return (tones.length * 0.36) + 1.0;
+  return (tones.length * 0.36) + 0.25;
 }
 
 /**
@@ -248,7 +353,7 @@ function playShipBell(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, 1200, startTime, 2.5, masterVolume * 0.8, 2.0);
   });
 
-  return 4.0;
+  return 2.6;
 }
 
 /**
@@ -262,7 +367,7 @@ function playBrassBell(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, 587.33, now + offset, 3.8, masterVolume * 0.85, 2.5);
   });
   
-  return 6.0;
+  return 4.3;
 }
 
 /**
@@ -298,7 +403,7 @@ function playMarimbaChime(ctx: AudioContext, masterVolume: number): number {
     subOsc.stop(startTime + 0.5);
   });
 
-  return (notes.length * step) + 1.2;
+  return (notes.length * step) + 0.35;
 }
 
 /**
@@ -331,7 +436,7 @@ function playChurchBell(ctx: AudioContext, masterVolume: number): number {
     });
   });
 
-  return 6.0;
+  return 4.2;
 }
 
 /**
@@ -347,7 +452,7 @@ function playTubularChime(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, freq, startTime, 3.5, masterVolume * 0.8, 2.8);
   });
 
-  return (notes.length * step) + 2.5;
+  return (notes.length * step) + 0.65;
 }
 
 /**
@@ -382,7 +487,7 @@ function playAirportChime(ctx: AudioContext, masterVolume: number): number {
     osc2.stop(startTime + 2.0);
   });
 
-  return (notes.length * step) + 1.8;
+  return (notes.length * step) + 0.55;
 }
 
 /**
@@ -398,17 +503,24 @@ function playCelestaChime(ctx: AudioContext, masterVolume: number): number {
     playBellNote(ctx, freq, startTime, 2.5, masterVolume * 0.7, 3.2);
   });
 
-  return (notes.length * step) + 2.0;
+  return (notes.length * step) + 0.45;
 }
 
 /**
  * Synthesizes a crystal-clear Public Address (PA) Announcer Paging Chime (Attention Ping)
+ * Uses a crisp 4-tone Airport chime when airport style is active.
  */
-export function playPagingChime(ctx: AudioContext, masterVolume: number): number {
+export function playPagingChime(
+  ctx: AudioContext,
+  masterVolume: number,
+  style: AnnouncerStyle = 'airport'
+): number {
   const now = ctx.currentTime;
-  // Professional 3-tone attention chime: D5 (587.33Hz) -> F#5 (739.99Hz) -> A5 (880.00Hz)
-  const notes = [587.33, 739.99, 880.00];
-  const step = 0.20;
+  const isAirport = style === 'airport';
+  const notes = isAirport
+    ? [523.25, 659.25, 783.99, 1046.50]
+    : [587.33, 739.99, 880.00];
+  const step = isAirport ? 0.16 : 0.14;
 
   notes.forEach((freq, idx) => {
     const startTime = now + idx * step;
@@ -417,13 +529,13 @@ export function playPagingChime(ctx: AudioContext, masterVolume: number): number
     const gain = ctx.createGain();
 
     osc.type = 'sine';
-    subOsc.type = 'triangle';
+    subOsc.type = isAirport ? 'sine' : 'triangle';
     osc.frequency.setValueAtTime(freq, startTime);
-    subOsc.frequency.setValueAtTime(freq * 2.008, startTime);
+    subOsc.frequency.setValueAtTime(freq * 2.004, startTime);
 
-    const noteVol = masterVolume * 0.75;
+    const noteVol = masterVolume * (isAirport ? 0.62 : 0.75);
     gain.gain.setValueAtTime(noteVol, startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 1.2);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + (isAirport ? 1.05 : 0.9));
 
     osc.connect(gain);
     subOsc.connect(gain);
@@ -431,17 +543,17 @@ export function playPagingChime(ctx: AudioContext, masterVolume: number): number
 
     osc.start(startTime);
     subOsc.start(startTime);
-    osc.stop(startTime + 1.3);
-    subOsc.stop(startTime + 1.3);
+    osc.stop(startTime + (isAirport ? 1.15 : 1.0));
+    subOsc.stop(startTime + (isAirport ? 1.15 : 1.0));
   });
 
-  return (notes.length * step) + 0.9;
+  return (notes.length * step) + 0.35;
 }
 
-export function triggerPagingChime(volume: number = 0.8): number {
+export function triggerPagingChime(volume: number = 0.8, style: AnnouncerStyle = 'airport'): number {
   try {
     const ctx = getAudioContext();
-    return playPagingChime(ctx, volume);
+    return playPagingChime(ctx, volume, style);
   } catch (err) {
     console.error('Error playing paging chime:', err);
     return 1.0;
@@ -719,9 +831,263 @@ export function formatAnnouncerSpeechText(text: string, langHint: 'id' | 'en' = 
 }
 
 /**
- * Speaks voice announcement text using Web Speech API with Announcer prosody optimization
+ * Formats text cleanly for Gemini AI Announcer natural speech delivery
  */
-export function speakAnnouncement(
+export function formatAiAnnouncerSpeechText(text: string, langHint: 'id' | 'en' = 'id'): string {
+  if (!text) return '';
+  let formatted = text.trim();
+
+  if (langHint === 'id') {
+    formatted = formatted
+      .replace(/\bWIB\b/gi, 'W-I-B')
+      .replace(/\bWITA\b/gi, 'W-I-T-A')
+      .replace(/\bWIT\b/gi, 'W-I-T')
+      .replace(/\bs\/d\b/gi, 'sampai dengan')
+      .replace(/\bdll\b/gi, 'dan lain-lain')
+      .replace(/\bdsb\b/gi, 'dan sebagainya')
+      .replace(/\bdst\b/gi, 'dan seterusnya')
+      .replace(/\bNo\.\s*(\d+)/gi, 'Nomor $1')
+      .replace(/\bno\.\s*(\d+)/gi, 'Nomor $1')
+      .replace(/\bBpk\.\s*/gi, 'Bapak ')
+      .replace(/\bBpk\b/gi, 'Bapak')
+      .replace(/\bIbu\.\s*/gi, 'Ibu ')
+      .replace(/\bDr\.\s*/gi, 'Dokter ')
+      .replace(/\bSMA\b/g, 'S-M-A')
+      .replace(/\bSMK\b/g, 'S-M-K')
+      .replace(/\bSMP\b/g, 'S-M-P')
+      .replace(/\bKe-(\d+)/gi, 'ke $1')
+      .replace(/\bke-(\d+)/gi, 'ke $1');
+  } else {
+    formatted = formatted
+      .replace(/\bNo\.\s*(\d+)/gi, 'Number $1')
+      .replace(/\bMr\.\s*/gi, 'Mister ')
+      .replace(/\bMrs\.\s*/gi, 'Misses ')
+      .replace(/\bMs\.\s*/gi, 'Miss ');
+  }
+
+  if (!/[.!?]$/.test(formatted)) {
+    formatted += '.';
+  }
+  return formatted;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binaryString = window.atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+/**
+ * Plays WAV Blob through Web Audio API PA Terminal Acoustic Processor
+ * (warm EQ + subtle airport/hall reverb + dynamics compressor)
+ */
+function playWavBlobWithPaProcessor(
+  blob: Blob,
+  options: {
+    speed: number;
+    volume: number;
+    paAcousticEffect: boolean;
+    paReverbWet: number;
+  }
+): Promise<void> {
+  return new Promise((resolve) => {
+    stopCurrentSpeech();
+
+    const blobUrl = URL.createObjectURL(blob);
+    const audio = new Audio(blobUrl);
+    activeHtmlAudio = audio;
+
+    // Preserve natural pitch when speed is adjusted
+    (audio as HTMLAudioElement & { preservesPitch?: boolean; mozPreservesPitch?: boolean; webkitPreservesPitch?: boolean }).preservesPitch = true;
+    (audio as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    (audio as HTMLAudioElement & { mozPreservesPitch?: boolean }).mozPreservesPitch = true;
+    audio.playbackRate = Math.min(1.5, Math.max(0.6, options.speed));
+
+    let sourceNode: MediaElementAudioSourceNode | null = null;
+    let resolved = false;
+
+    const cleanup = () => {
+      if (resolved) return;
+      resolved = true;
+      try {
+        if (sourceNode) sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      URL.revokeObjectURL(blobUrl);
+      if (activeHtmlAudio === audio) {
+        activeHtmlAudio = null;
+      }
+      if (activeHtmlAudioCleanup === cleanup) {
+        activeHtmlAudioCleanup = null;
+      }
+      resolve();
+    };
+
+    activeHtmlAudioCleanup = cleanup;
+
+    try {
+      const ctx = getAudioContext();
+      sourceNode = ctx.createMediaElementSource(audio);
+
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.setValueAtTime(110, ctx.currentTime);
+
+      const warmth = ctx.createBiquadFilter();
+      warmth.type = 'peaking';
+      warmth.frequency.setValueAtTime(260, ctx.currentTime);
+      warmth.Q.setValueAtTime(0.8, ctx.currentTime);
+      warmth.gain.setValueAtTime(1.8, ctx.currentTime);
+
+      const presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.setValueAtTime(2800, ctx.currentTime);
+      presence.Q.setValueAtTime(1.1, ctx.currentTime);
+      presence.gain.setValueAtTime(options.paAcousticEffect ? 3.2 : 1.2, ctx.currentTime);
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-18, ctx.currentTime);
+      compressor.knee.setValueAtTime(12, ctx.currentTime);
+      compressor.ratio.setValueAtTime(3.0, ctx.currentTime);
+      compressor.attack.setValueAtTime(0.005, ctx.currentTime);
+      compressor.release.setValueAtTime(0.15, ctx.currentTime);
+
+      const dryGain = ctx.createGain();
+      dryGain.gain.setValueAtTime(1.0, ctx.currentTime);
+
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(Math.min(1.5, Math.max(0, options.volume * 1.15)), ctx.currentTime);
+
+      sourceNode.connect(highpass);
+      highpass.connect(warmth);
+      warmth.connect(presence);
+      presence.connect(compressor);
+      compressor.connect(dryGain);
+      dryGain.connect(masterGain);
+
+      if (options.paAcousticEffect && options.paReverbWet > 0.01) {
+        const convolver = ctx.createConvolver();
+        convolver.buffer = getTerminalReverbBuffer(ctx);
+        const wetGain = ctx.createGain();
+        wetGain.gain.setValueAtTime(Math.min(0.45, Math.max(0, options.paReverbWet)), ctx.currentTime);
+        compressor.connect(convolver);
+        convolver.connect(wetGain);
+        wetGain.connect(masterGain);
+      }
+
+      masterGain.connect(ctx.destination);
+      audio.volume = 1.0;
+    } catch (err) {
+      console.warn('Web Audio PA processor fallback to standard playback:', err);
+      audio.volume = Math.min(1.0, Math.max(0, options.volume));
+    }
+
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+
+    audio.play().catch((err) => {
+      console.warn('Audio playback failed:', err);
+      cleanup();
+    });
+  });
+}
+
+const inFlightTtsRequests = new Map<string, Promise<Blob>>();
+
+async function fetchAiWavBlob(
+  text: string,
+  options: {
+    langHint: 'id' | 'en';
+    announcerStyle: AnnouncerStyle;
+    genderPreference: VoiceGenderPreference;
+    aiVoicePreset?: AiVoicePreset;
+  }
+): Promise<Blob> {
+  const formattedText = formatAiAnnouncerSpeechText(text, options.langHint);
+  const resolvedVoice: AiVoicePreset =
+    options.aiVoicePreset ||
+    (options.genderPreference === 'male' ? 'Charon' : 'Zephyr');
+
+  const cacheKey = `${resolvedVoice}|${options.langHint}|${options.announcerStyle}|${options.genderPreference}|${formattedText}`;
+  const cachedBlob = aiAudioBlobCache.get(cacheKey);
+  if (cachedBlob) return cachedBlob;
+
+  const existingInFlight = inFlightTtsRequests.get(cacheKey);
+  if (existingInFlight) return existingInFlight;
+
+  const requestPromise = (async () => {
+    const response = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: formattedText,
+        lang: options.langHint,
+        voiceName: resolvedVoice,
+        announcerStyle: options.announcerStyle,
+        gender: options.genderPreference,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.audioBase64) {
+      throw new Error(data?.error || `Gagal menghubungi server AI Announcer (${response.status}).`);
+    }
+
+    const wavBlob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
+    if (aiAudioBlobCache.size >= MAX_CLIENT_AUDIO_CACHE) {
+      const oldestKey = aiAudioBlobCache.keys().next().value;
+      if (oldestKey) aiAudioBlobCache.delete(oldestKey);
+    }
+    aiAudioBlobCache.set(cacheKey, wavBlob);
+    return wavBlob;
+  })().finally(() => {
+    inFlightTtsRequests.delete(cacheKey);
+  });
+
+  inFlightTtsRequests.set(cacheKey, requestPromise);
+  return requestPromise;
+}
+
+/**
+ * Generates and plays AI Announcer audio via /api/tts (Gemini 3.8 TTS)
+ */
+async function speakWithAiAnnouncer(
+  text: string,
+  options: {
+    langHint: 'id' | 'en';
+    speed: number;
+    volume: number;
+    announcerStyle: AnnouncerStyle;
+    genderPreference: VoiceGenderPreference;
+    aiVoicePreset?: AiVoicePreset;
+    paAcousticEffect?: boolean;
+    paReverbWet?: number;
+  }
+): Promise<void> {
+  const wavBlob = await fetchAiWavBlob(text, {
+    langHint: options.langHint,
+    announcerStyle: options.announcerStyle,
+    genderPreference: options.genderPreference,
+    aiVoicePreset: options.aiVoicePreset,
+  });
+
+  await playWavBlobWithPaProcessor(wavBlob, {
+    speed: options.speed,
+    volume: options.volume,
+    paAcousticEffect: options.paAcousticEffect !== false,
+    paReverbWet: typeof options.paReverbWet === 'number' ? options.paReverbWet : 0.22,
+  });
+}
+
+/**
+ * Speaks voice announcement text using browser Web Speech API
+ */
+function speakWithBrowserTts(
   text: string,
   options: {
     voiceName?: string;
@@ -731,31 +1097,26 @@ export function speakAnnouncement(
     langHint?: 'id' | 'en';
     announcerStyle?: AnnouncerStyle;
     genderPreference?: VoiceGenderPreference;
-    onEnd?: () => void;
-  } = {}
+  }
 ): Promise<void> {
   return new Promise((resolve) => {
     if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      if (options.onEnd) options.onEnd();
       resolve();
       return;
     }
 
-    // Cancel any ongoing speech
-    window.speechSynthesis.cancel();
+    stopCurrentSpeech();
 
     const langHint = options.langHint || 'id';
     const optimizedText = formatAnnouncerSpeechText(text, langHint);
     const utterance = new SpeechSynthesisUtterance(optimizedText);
 
-    // Apply Announcer style defaults if not specifically overridden
     const styleConfig = options.announcerStyle && options.announcerStyle !== 'custom'
       ? ANNOUNCER_STYLE_CONFIG[options.announcerStyle]
       : null;
 
     utterance.rate = options.speed ?? (styleConfig ? styleConfig.speed : (langHint === 'en' ? 0.90 : 0.92));
-    
-    // Female voice clarity pitch boost if female preferred
+
     const basePitch = options.pitch ?? (styleConfig ? styleConfig.pitch : 1.0);
     const isFemaleRequested = options.genderPreference === 'female';
     utterance.pitch = isFemaleRequested && basePitch === 1.0 ? 1.05 : basePitch;
@@ -766,12 +1127,10 @@ export function speakAnnouncement(
 
     let matchedVoice: SpeechSynthesisVoice | undefined;
 
-    // 1. If explicit voice requested
     if (options.voiceName) {
       matchedVoice = voices.find((v) => v.name === options.voiceName);
     }
 
-    // 2. Prioritize Female Voice if requested
     if (!matchedVoice && isFemaleRequested) {
       if (isEn) {
         matchedVoice = voices.find(
@@ -792,7 +1151,6 @@ export function speakAnnouncement(
       }
     }
 
-    // 3. Prioritize High-Quality Natural / Neural Announcer voices
     if (!matchedVoice) {
       if (isEn) {
         matchedVoice = voices.find(
@@ -805,7 +1163,6 @@ export function speakAnnouncement(
       }
     }
 
-    // 4. Fallback
     if (!matchedVoice) {
       matchedVoice = voices.find((v) => v.lang.toLowerCase().includes('id')) || voices.find((v) => v.lang.toLowerCase().includes('en'));
     }
@@ -814,19 +1171,89 @@ export function speakAnnouncement(
       utterance.voice = matchedVoice;
     }
 
-    utterance.onend = () => {
-      if (options.onEnd) options.onEnd();
-      resolve();
-    };
-
+    utterance.onend = () => resolve();
     utterance.onerror = (e) => {
       console.warn('Speech synthesis error:', e);
-      if (options.onEnd) options.onEnd();
       resolve();
     };
 
     window.speechSynthesis.speak(utterance);
   });
+}
+
+/**
+ * Speaks voice announcement text using AI Announcer (Gemini TTS + PA Acoustic Processor)
+ * or Browser Web Speech API depending on settings.
+ */
+export async function speakAnnouncement(
+  text: string,
+  options: {
+    voiceEngine?: VoiceEngineType;
+    aiVoicePreset?: AiVoicePreset;
+    paAcousticEffect?: boolean;
+    paReverbWet?: number;
+    voiceName?: string;
+    speed?: number;
+    pitch?: number;
+    volume?: number;
+    langHint?: 'id' | 'en';
+    announcerStyle?: AnnouncerStyle;
+    genderPreference?: VoiceGenderPreference;
+    allowBrowserFallback?: boolean;
+    onError?: (message: string) => void;
+    onEnd?: () => void;
+  } = {}
+): Promise<void> {
+  if (!text) {
+    if (options.onEnd) options.onEnd();
+    return;
+  }
+
+  const engine: VoiceEngineType = options.voiceEngine || 'ai-announcer';
+  const langHint = options.langHint || 'id';
+  const style = options.announcerStyle && options.announcerStyle !== 'custom' ? options.announcerStyle : 'airport';
+  const genderPref = options.genderPreference || 'female';
+  const speed = options.speed ?? (langHint === 'en' ? 0.92 : 0.96);
+  const volume = options.volume ?? 0.85;
+
+  if (engine === 'ai-announcer') {
+    try {
+      await speakWithAiAnnouncer(text, {
+        langHint,
+        speed,
+        volume,
+        announcerStyle: style,
+        genderPreference: genderPref,
+        aiVoicePreset: options.aiVoicePreset,
+        paAcousticEffect: options.paAcousticEffect,
+        paReverbWet: options.paReverbWet,
+      });
+      if (options.onEnd) options.onEnd();
+      return;
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Gagal memutar suara AI Announcer.';
+      console.warn('AI Announcer error:', errMsg);
+      if (options.onError) options.onError(errMsg);
+
+      if (!options.allowBrowserFallback) {
+        if (options.onEnd) options.onEnd();
+        return;
+      }
+      // Graceful fallback only when allowBrowserFallback is explicitly true (e.g. automatic scheduled bells)
+    }
+  }
+
+  await speakWithBrowserTts(text, {
+    voiceName: options.voiceName,
+    speed: options.speed,
+    pitch: options.pitch,
+    volume: options.volume,
+    langHint: options.langHint,
+    announcerStyle: options.announcerStyle,
+    genderPreference: options.genderPreference,
+  });
+
+  if (options.onEnd) options.onEnd();
 }
 
 /**
@@ -838,6 +1265,10 @@ export async function playFullBellSequence(
   announcementText: string,
   settings: {
     volume: number;
+    voiceEngine?: VoiceEngineType;
+    aiVoicePreset?: AiVoicePreset;
+    paAcousticEffect?: boolean;
+    paReverbWet?: number;
     voiceSpeed?: number;
     voiceSpeedId?: number;
     voiceSpeedEn?: number;
@@ -852,6 +1283,8 @@ export async function playFullBellSequence(
     enablePagingChime?: boolean;
     includeTimeToAnnouncement?: boolean;
     timeAnnouncementDelaySeconds?: number;
+    allowBrowserFallback?: boolean;
+    onError?: (message: string) => void;
   },
   announcementTextEn?: string,
   itemLanguageMode?: LanguageMode,
@@ -861,10 +1294,12 @@ export async function playFullBellSequence(
   const repeats = Math.max(1, Number(itemRepeatChimeCount ?? settings.repeatChimeCount) || 1);
   const mode = itemLanguageMode || settings.languageMode || 'bilingual';
   const shouldPlayPaging = settings.enablePagingChime !== false;
-  const pauseDelayMs = Math.max(500, Math.round(((settings.timeAnnouncementDelaySeconds ?? 2.0) * 1000)));
+  const pauseDelayMs = Math.max(200, Math.round(((settings.timeAnnouncementDelaySeconds ?? 0.6) * 1000)));
+  const activeStyle: AnnouncerStyle = settings.announcerStyle || 'airport';
+  const voiceEngine: VoiceEngineType = settings.voiceEngine || 'ai-announcer';
 
-  const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.95;
-  const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.90;
+  const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.96;
+  const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.92;
   const voiceIdName = settings.selectedVoiceNameId || settings.selectedVoiceName || '';
   const voiceEnName = settings.selectedVoiceNameEn || settings.selectedVoiceName || '';
   const genderPref = settings.voiceGender || 'female';
@@ -875,7 +1310,6 @@ export async function playFullBellSequence(
   let timePhraseId = '';
   let timePhraseEn = '';
 
-  // If includeTimeToAnnouncement is enabled, construct time statement
   if (settings.includeTimeToAnnouncement) {
     let now = new Date();
     if (specificTime && /^\d{1,2}:\d{2}$/.test(specificTime)) {
@@ -889,119 +1323,124 @@ export async function playFullBellSequence(
 
   const hasIdContent = Boolean(rawTextId || timePhraseId);
   const hasEnContent = Boolean(rawTextEn || timePhraseEn);
-  const hasAnyContent = hasIdContent || (mode === 'en' && hasEnContent);
 
-  // 1. Primary Bell Chime Sequence (Ring 'repeats' times)
+  // Prefetch AI TTS clips in parallel WHILE the bell chime rings so speech starts immediately
+  if (voiceEngine === 'ai-announcer') {
+    const prefetchStyle: AnnouncerStyle = activeStyle === 'custom' ? 'airport' : activeStyle;
+    const toPrefetch: Array<{ text: string; lang: 'id' | 'en' }> = [];
+    if (mode !== 'en') {
+      if (timePhraseId) toPrefetch.push({ text: timePhraseId, lang: 'id' });
+      if (rawTextId) toPrefetch.push({ text: rawTextId, lang: 'id' });
+    }
+    if (mode !== 'id') {
+      const mainEn = rawTextEn || (mode === 'en' ? rawTextId : '');
+      if (timePhraseEn) toPrefetch.push({ text: timePhraseEn, lang: 'en' });
+      if (mainEn) toPrefetch.push({ text: mainEn, lang: 'en' });
+    }
+    for (const item of toPrefetch) {
+      void fetchAiWavBlob(item.text, {
+        langHint: item.lang,
+        announcerStyle: prefetchStyle,
+        genderPreference: genderPref,
+        aiVoicePreset: settings.aiVoicePreset,
+      }).catch(() => {
+        // Error will be handled properly when speakAnnouncement runs
+      });
+    }
+  }
+
+  // 1. Primary Bell Chime Sequence (Ring 'repeats' times) with crisp transition into voice
   for (let r = 0; r < repeats; r++) {
     const chimeDurationSec = triggerTone(tone, settings.volume);
-    await new Promise((res) => setTimeout(res, (chimeDurationSec * 1000) + 300));
+    const interGapMs = r < repeats - 1 ? 250 : 120;
+    await new Promise((res) => setTimeout(res, (chimeDurationSec * 1000) + interGapMs));
   }
 
-  // 2. Play Announcer Attention Paging Chime before voice starts (if text or time exists)
-  if (hasAnyContent && shouldPlayPaging) {
-    const pagingDur = triggerPagingChime(settings.volume);
-    await new Promise((res) => setTimeout(res, (pagingDur * 1000) + 250));
-  }
+  const commonVoiceOpts = {
+    voiceEngine,
+    aiVoicePreset: settings.aiVoicePreset,
+    paAcousticEffect: settings.paAcousticEffect,
+    paReverbWet: settings.paReverbWet,
+    pitch: settings.voicePitch,
+    volume: settings.volume,
+    announcerStyle: activeStyle,
+    genderPreference: genderPref,
+    allowBrowserFallback: settings.allowBrowserFallback ?? true,
+    onError: settings.onError,
+  };
 
-  // Helper to speak Indonesian sequence (Time -> Configured Pause -> Notification)
+  // Helper to speak Indonesian sequence (Time -> Configured Short Pause -> Notification)
   const speakIndonesianPart = async () => {
     if (timePhraseId) {
       await speakAnnouncement(timePhraseId, {
+        ...commonVoiceOpts,
         voiceName: voiceIdName,
         speed: speedId,
-        pitch: settings.voicePitch,
-        volume: settings.volume,
         langHint: 'id',
-        announcerStyle: settings.announcerStyle,
-        genderPreference: genderPref,
       });
 
-      // Pause between time statement and main announcement
       if (rawTextId) {
         await new Promise((res) => setTimeout(res, pauseDelayMs));
-        if (shouldPlayPaging) {
-          const softChimeDur = triggerPagingChime(settings.volume * 0.7);
-          await new Promise((res) => setTimeout(res, (softChimeDur * 1000) + 150));
-        }
       }
     }
 
     if (rawTextId) {
       await speakAnnouncement(rawTextId, {
+        ...commonVoiceOpts,
         voiceName: voiceIdName,
         speed: speedId,
-        pitch: settings.voicePitch,
-        volume: settings.volume,
         langHint: 'id',
-        announcerStyle: settings.announcerStyle,
-        genderPreference: genderPref,
       });
     }
   };
 
-  // Helper to speak English sequence (Time -> Configured Pause -> Notification)
+  // Helper to speak English sequence (Time -> Configured Short Pause -> Notification)
   const speakEnglishPart = async () => {
     const mainEn = rawTextEn || (mode === 'en' ? rawTextId : '');
-    
+
     if (timePhraseEn) {
       await speakAnnouncement(timePhraseEn, {
+        ...commonVoiceOpts,
         voiceName: voiceEnName,
         speed: speedEn,
-        pitch: settings.voicePitch,
-        volume: settings.volume,
         langHint: 'en',
-        announcerStyle: settings.announcerStyle,
-        genderPreference: genderPref,
       });
 
-      // Pause between time statement and main English announcement
       if (mainEn) {
         await new Promise((res) => setTimeout(res, pauseDelayMs));
-        if (shouldPlayPaging) {
-          const softChimeDur = triggerPagingChime(settings.volume * 0.7);
-          await new Promise((res) => setTimeout(res, (softChimeDur * 1000) + 150));
-        }
       }
     }
 
     if (mainEn) {
       await speakAnnouncement(mainEn, {
+        ...commonVoiceOpts,
         voiceName: voiceEnName,
         speed: speedEn,
-        pitch: settings.voicePitch,
-        volume: settings.volume,
         langHint: 'en',
-        announcerStyle: settings.announcerStyle,
-        genderPreference: genderPref,
       });
     }
   };
 
-  // 3. Process Speech Announcement based on Language Mode
+  // 2. Process Speech Announcement immediately after the bell chime
   if (mode === 'id') {
-    // Indonesian Only
     if (hasIdContent) {
       await speakIndonesianPart();
     }
   } else if (mode === 'en') {
-    // English Only
     if (hasEnContent) {
       await speakEnglishPart();
     }
   } else {
-    // Bilingual Mode (Bahasa Indonesia + Bahasa Inggris)
-    // First: Speak Indonesian
     if (hasIdContent) {
       await speakIndonesianPart();
     }
 
-    // Second: Play Inter-Language Chime THEN Speak English
     if (hasEnContent) {
-      await new Promise((res) => setTimeout(res, 600)); // Pause after Indonesian speech
-
-      // Play paging attention chime or tone BEFORE English announcement in bilingual mode
-      const preEnChimeDur = shouldPlayPaging ? triggerPagingChime(settings.volume) : triggerTone(tone, settings.volume);
-      await new Promise((res) => setTimeout(res, (preEnChimeDur * 1000) + 300));
+      await new Promise((res) => setTimeout(res, 300));
+      if (shouldPlayPaging) {
+        const preEnChimeDur = triggerPagingChime(settings.volume, activeStyle);
+        await new Promise((res) => setTimeout(res, (preEnChimeDur * 1000) + 100));
+      }
 
       await speakEnglishPart();
     }

@@ -12,23 +12,25 @@ import {
   Radio,
   BellRing,
   Clock,
-  User,
   Heart,
-  VolumeX
+  Plane,
+  AlertCircle,
+  Square
 } from 'lucide-react';
-import { AppSettings, SoundTone, LanguageMode, AnnouncerStyle, VoiceGenderPreference } from '../types';
+import { AppSettings, SoundTone, LanguageMode, AnnouncerStyle, VoiceGenderPreference, VoiceEngineType, AiVoicePreset } from '../types';
 import {
   triggerTone,
   triggerPagingChime,
   speakAnnouncement,
+  stopCurrentSpeech,
   getAvailableVoices,
   getAvailableVoicesForLang,
   isFemaleVoice,
   isMaleVoice,
   isHighQualityAnnouncerVoice,
-  getVoiceGenderTag,
   playFullBellSequence,
   ANNOUNCER_STYLE_CONFIG,
+  AI_VOICE_PRESETS,
 } from '../utils/audioSynthesizer';
 
 interface AudioSettingsModalProps {
@@ -52,11 +54,14 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
   const [isTestingFullSpeech, setIsTestingFullSpeech] = useState<boolean>(false);
   const [isTestingIdSpeech, setIsTestingIdSpeech] = useState<boolean>(false);
   const [isTestingEnSpeech, setIsTestingEnSpeech] = useState<boolean>(false);
+  const [isTestingVideoStyle, setIsTestingVideoStyle] = useState<boolean>(false);
+  const [ttsError, setTtsError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       const voices = getAvailableVoices();
       setAvailableVoices(voices);
+      setTtsError(null);
 
       // Listen for voice list updates in browser
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -69,9 +74,14 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
 
   if (!isOpen) return null;
 
+  const currentVoiceEngine: VoiceEngineType = settings.voiceEngine || 'ai-announcer';
+  const currentAiPreset: AiVoicePreset = settings.aiVoicePreset || 'Zephyr';
+  const currentPaEffect = settings.paAcousticEffect ?? true;
+  const currentPaReverbWet = typeof settings.paReverbWet === 'number' ? settings.paReverbWet : 0.22;
   const currentGenderPref: VoiceGenderPreference = settings.voiceGender || 'female';
-  const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.95;
-  const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.90;
+  const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.96;
+  const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.92;
+  const currentStyle = settings.announcerStyle || 'airport';
 
   const handleTestTone = async (tone: SoundTone) => {
     setTestingTone(tone);
@@ -82,7 +92,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
 
   const handleTestPagingChime = async () => {
     setIsTestingPaging(true);
-    const dur = triggerPagingChime(settings.volume);
+    const dur = triggerPagingChime(settings.volume, currentStyle);
     await new Promise((res) => setTimeout(res, dur * 1000 + 200));
     setIsTestingPaging(false);
   };
@@ -95,25 +105,61 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
       onUpdateSettings({
         announcerStyle: styleKey,
         voiceSpeedId: config.speed,
-        voiceSpeedEn: Math.max(0.8, config.speed - 0.02),
+        voiceSpeedEn: Math.max(0.8, Number((config.speed - 0.04).toFixed(2))),
         voicePitch: config.pitch,
       });
     }
   };
 
-  const handleTestIdSpeech = async () => {
-    setIsTestingIdSpeech(true);
+  const handleTestVideoAirportStyle = async () => {
+    setIsTestingVideoStyle(true);
+    setTtsError(null);
     try {
+      const pDur = triggerPagingChime(settings.volume, 'airport');
+      await new Promise((res) => setTimeout(res, pDur * 1000 + 180));
       await speakAnnouncement(
-        'Perhatian seluruh siswa. Jam pelajaran pertama dimulai, silakan masuk ke kelas masing-masing.',
+        'Perhatian! Perhatian! Kepada seluruh siswa-siswi S-M-A Negeri 1 Majalaya Kabupaten Karawang, jam pelajaran pertama akan segera dimulai. Dipersilahkan memasuki ruang kelas masing-masing dengan tertib. Terima kasih.',
         {
+          voiceEngine: currentVoiceEngine,
+          aiVoicePreset: currentAiPreset === 'Charon' || currentAiPreset === 'Fenrir' || currentAiPreset === 'Puck' ? currentAiPreset : 'Zephyr',
+          paAcousticEffect: currentPaEffect,
+          paReverbWet: currentPaReverbWet,
           voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
           speed: speedId,
           pitch: settings.voicePitch,
           volume: settings.volume,
           langHint: 'id',
-          announcerStyle: settings.announcerStyle,
+          announcerStyle: 'airport',
           genderPreference: currentGenderPref,
+          allowBrowserFallback: false,
+          onError: (msg) => setTtsError(msg),
+        }
+      );
+    } finally {
+      setIsTestingVideoStyle(false);
+    }
+  };
+
+  const handleTestIdSpeech = async () => {
+    setIsTestingIdSpeech(true);
+    setTtsError(null);
+    try {
+      await speakAnnouncement(
+        'Perhatian seluruh siswa. Jam pelajaran pertama dimulai, silakan masuk ke kelas masing-masing.',
+        {
+          voiceEngine: currentVoiceEngine,
+          aiVoicePreset: currentAiPreset,
+          paAcousticEffect: currentPaEffect,
+          paReverbWet: currentPaReverbWet,
+          voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
+          speed: speedId,
+          pitch: settings.voicePitch,
+          volume: settings.volume,
+          langHint: 'id',
+          announcerStyle: currentStyle,
+          genderPreference: currentGenderPref,
+          allowBrowserFallback: false,
+          onError: (msg) => setTtsError(msg),
         }
       );
     } finally {
@@ -123,17 +169,24 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
 
   const handleTestEnSpeech = async () => {
     setIsTestingEnSpeech(true);
+    setTtsError(null);
     try {
       await speakAnnouncement(
         'Attention please. The first lesson is about to begin. Please be seated in your classroom.',
         {
+          voiceEngine: currentVoiceEngine,
+          aiVoicePreset: currentAiPreset,
+          paAcousticEffect: currentPaEffect,
+          paReverbWet: currentPaReverbWet,
           voiceName: settings.selectedVoiceNameEn || settings.selectedVoiceName,
           speed: speedEn,
           pitch: settings.voicePitch,
           volume: settings.volume,
           langHint: 'en',
-          announcerStyle: settings.announcerStyle,
+          announcerStyle: currentStyle,
           genderPreference: currentGenderPref,
+          allowBrowserFallback: false,
+          onError: (msg) => setTtsError(msg),
         }
       );
     } finally {
@@ -143,12 +196,17 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
 
   const handleTestVoiceSpeech = async () => {
     setIsTestingFullSpeech(true);
+    setTtsError(null);
     try {
       await playFullBellSequence(
-        'westminster',
-        'Mohon perhatian seluruh peserta didik. Jam pelajaran pertama akan segera dimulai.',
+        'airport',
+        'Perhatian seluruh peserta didik. Jam pelajaran pertama akan segera dimulai. Terima kasih.',
         {
           volume: settings.volume,
+          voiceEngine: currentVoiceEngine,
+          aiVoicePreset: currentAiPreset,
+          paAcousticEffect: currentPaEffect,
+          paReverbWet: currentPaReverbWet,
           voiceSpeedId: speedId,
           voiceSpeedEn: speedEn,
           voicePitch: settings.voicePitch,
@@ -158,12 +216,14 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           voiceGender: currentGenderPref,
           repeatChimeCount: settings.repeatChimeCount,
           languageMode: settings.languageMode,
-          announcerStyle: settings.announcerStyle,
+          announcerStyle: currentStyle,
           enablePagingChime: settings.enablePagingChime,
           includeTimeToAnnouncement: settings.includeTimeToAnnouncement,
           timeAnnouncementDelaySeconds: settings.timeAnnouncementDelaySeconds,
+          allowBrowserFallback: false,
+          onError: (msg) => setTtsError(msg),
         },
-        'Attention please. The first lesson is about to begin. Please be seated in your classroom.',
+        'Attention please. The first lesson is about to begin. Please be seated in your classroom. Thank you.',
         undefined,
         undefined,
         '07:00'
@@ -172,8 +232,6 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
       setIsTestingFullSpeech(false);
     }
   };
-
-  const currentStyle = settings.announcerStyle || 'formal';
 
   const idVoices = getAvailableVoicesForLang('id', currentGenderPref);
   const enVoices = getAvailableVoicesForLang('en', currentGenderPref);
@@ -392,7 +450,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                       <span>⏱️ Jeda Menuju Pengumuman Pemberitahuan:</span>
                       <span className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-mono font-black text-xs">
-                        {(settings.timeAnnouncementDelaySeconds ?? 2.0).toFixed(1)} Detik
+                        {(settings.timeAnnouncementDelaySeconds ?? 0.6).toFixed(1)} Detik
                       </span>
                     </label>
                   </div>
@@ -400,10 +458,10 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                   {/* Delay Slider */}
                   <input
                     type="range"
-                    min="0.5"
-                    max="5.0"
-                    step="0.5"
-                    value={settings.timeAnnouncementDelaySeconds ?? 2.0}
+                    min="0.2"
+                    max="3.0"
+                    step="0.1"
+                    value={settings.timeAnnouncementDelaySeconds ?? 0.6}
                     onChange={(e) => onUpdateSettings({ timeAnnouncementDelaySeconds: parseFloat(e.target.value) })}
                     className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-600"
                   />
@@ -411,8 +469,8 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                   {/* Quick Preset Buttons */}
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <span className="text-[10px] text-slate-400">Pilihan Cepat:</span>
-                    {[1.0, 1.5, 2.0, 2.5, 3.0, 4.0].map((sec) => {
-                      const isCurrent = (settings.timeAnnouncementDelaySeconds ?? 2.0) === sec;
+                    {[0.3, 0.5, 0.6, 1.0, 1.5, 2.0].map((sec) => {
+                      const isCurrent = (settings.timeAnnouncementDelaySeconds ?? 0.6) === sec;
                       return (
                         <button
                           key={sec}
@@ -431,7 +489,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                   </div>
 
                   <p className="text-[10px] text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 p-2 rounded-lg border border-indigo-100 dark:border-indigo-900/50 leading-relaxed">
-                    💡 <strong>Alur Suara:</strong> Suara menyebutkan waktu jam &rarr; <em>(Jeda {(settings.timeAnnouncementDelaySeconds ?? 2.0).toFixed(1)} detik)</em> &rarr; <em>(Chime perhatian)</em> &rarr; Suara membacakan isi pengumuman pemberitahuan.
+                    💡 <strong>Alur Suara:</strong> Nada bel &rarr; Suara waktu jam &rarr; <em>(Jeda {(settings.timeAnnouncementDelaySeconds ?? 0.6).toFixed(1)} detik)</em> &rarr; Suara pengumuman pemberitahuan.
                   </p>
                 </div>
               )}
@@ -446,8 +504,194 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                 <span>Mesin Suara &amp; Karakter Announcer (TTS)</span>
               </h3>
               <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                Penyiar Alami
+                {currentVoiceEngine === 'ai-announcer' ? '✈️ AI Announcer Natural' : '💻 Browser TTS'}
               </span>
+            </div>
+
+            {/* 0. Voice Engine Selector (AI Announcer vs Browser TTS) */}
+            <div className="p-3.5 rounded-xl border border-cyan-200 dark:border-cyan-900/60 bg-gradient-to-br from-cyan-50/80 via-indigo-50/50 to-white dark:from-cyan-950/40 dark:via-indigo-950/30 dark:to-slate-900/60 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                  <span>Pilih Sumber Mesin Suara</span>
+                </label>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-600 text-white">
+                  Suara Seperti Video Bandara
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ voiceEngine: 'ai-announcer', announcerStyle: currentStyle === 'custom' ? 'airport' : currentStyle })}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    currentVoiceEngine === 'ai-announcer'
+                      ? 'border-cyan-500 bg-white dark:bg-slate-800 ring-2 ring-cyan-500/30 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-800/40 opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Plane className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                      <span>AI Announcer Natural</span>
+                    </span>
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800 dark:bg-cyan-900/60 dark:text-cyan-300">
+                      Rekomendasi
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Suara manusia alami, lembut, berwibawa &amp; intonasi layaknya penyiar bandara pada video referensi.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ voiceEngine: 'browser-tts' })}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    currentVoiceEngine === 'browser-tts'
+                      ? 'border-indigo-500 bg-white dark:bg-slate-800 ring-2 ring-indigo-500/30 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-800/40 opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      💻 Browser TTS Standar
+                    </span>
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                      Offline
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Menggunakan suara bawaan sistem operasi / browser tanpa koneksi internet.
+                  </p>
+                </button>
+              </div>
+
+              {currentVoiceEngine === 'ai-announcer' && (
+                <div className="space-y-3 pt-2 border-t border-cyan-200/70 dark:border-cyan-900/50">
+                  {/* AI Voice Preset Selector */}
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      Karakter Suara Penyiar AI:
+                    </label>
+                    <select
+                      value={currentAiPreset}
+                      onChange={(e) => {
+                        const preset = e.target.value as AiVoicePreset;
+                        const info = AI_VOICE_PRESETS.find((p) => p.id === preset);
+                        onUpdateSettings({
+                          aiVoicePreset: preset,
+                          voiceGender: info ? info.gender : currentGenderPref,
+                        });
+                      }}
+                      className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs outline-none font-semibold"
+                    >
+                      {AI_VOICE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} {p.recommended ? '⭐ (Mirip Video)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                      {AI_VOICE_PRESETS.find((p) => p.id === currentAiPreset)?.description}
+                    </p>
+                  </div>
+
+                  {/* PA Terminal Acoustic Effect Toggle + Reverb Slider */}
+                  <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          🔊 Efek Akustik Speaker PA (Gema Terminal Bandara)
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Menambahkan kehangatan mikrofon PA &amp; gema ruangan halus seperti di video
+                        </div>
+                      </div>
+                      <label className="relative inline-flex items-center cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={currentPaEffect}
+                          onChange={(e) => onUpdateSettings({ paAcousticEffect: e.target.checked })}
+                          className="sr-only peer"
+                        />
+                        <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-cyan-600"></div>
+                      </label>
+                    </div>
+
+                    {currentPaEffect && (
+                      <div className="pt-1">
+                        <div className="flex justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          <span>Kadar Gema / Resonansi Ruangan PA:</span>
+                          <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">
+                            {Math.round((currentPaReverbWet / 0.45) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="0.45"
+                          step="0.03"
+                          value={currentPaReverbWet}
+                          onChange={(e) => onUpdateSettings({ paReverbWet: parseFloat(e.target.value) })}
+                          className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-600"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Quick Video-Style Preview Button */}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isTestingVideoStyle}
+                      onClick={handleTestVideoAirportStyle}
+                      className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-60"
+                    >
+                      <Plane className="w-3.5 h-3.5" />
+                      <span>
+                        {isTestingVideoStyle
+                          ? 'Memutar Suara Gaya Video Bandara...'
+                          : 'Tes Suara Gaya Bandara (Seperti Video Upload)'}
+                      </span>
+                    </button>
+                    {isTestingVideoStyle && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopCurrentSpeech();
+                          setIsTestingVideoStyle(false);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold flex items-center gap-1"
+                      >
+                        <Square className="w-3 h-3 fill-white" />
+                        <span>Stop</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {ttsError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] flex flex-col gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{ttsError}</span>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ voiceEngine: 'browser-tts' });
+                        setTtsError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold transition-all"
+                    >
+                      Beralih ke Browser TTS Sementara
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 1. Voice Gender Selection (Wanita / Pria / Semua) */}
@@ -465,7 +709,13 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => onUpdateSettings({ voiceGender: 'female', voicePitch: 1.05 })}
+                  onClick={() =>
+                    onUpdateSettings({
+                      voiceGender: 'female',
+                      voicePitch: 1.03,
+                      aiVoicePreset: currentAiPreset === 'Kore' ? 'Kore' : 'Zephyr',
+                    })
+                  }
                   className={`p-2.5 rounded-xl border text-center transition-all ${
                     currentGenderPref === 'female'
                       ? 'border-pink-500 bg-pink-50 dark:bg-pink-950/60 text-pink-700 dark:text-pink-300 font-bold ring-2 ring-pink-500/20 shadow-xs'
@@ -479,7 +729,13 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onUpdateSettings({ voiceGender: 'male', voicePitch: 0.98 })}
+                  onClick={() =>
+                    onUpdateSettings({
+                      voiceGender: 'male',
+                      voicePitch: 0.98,
+                      aiVoicePreset: currentAiPreset === 'Fenrir' || currentAiPreset === 'Puck' ? currentAiPreset : 'Charon',
+                    })
+                  }
                   className={`p-2.5 rounded-xl border text-center transition-all ${
                     currentGenderPref === 'male'
                       ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold ring-2 ring-blue-500/20 shadow-xs'
@@ -635,94 +891,98 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
               </div>
             </div>
 
-            {/* 3. DEDICATED VOICE PICKERS */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Indonesian Voice Picker */}
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                  🇮🇩 Suara Khusus Bahasa Indonesia
-                </label>
-                <select
-                  value={settings.selectedVoiceNameId || settings.selectedVoiceName || ''}
-                  onChange={(e) => onUpdateSettings({ selectedVoiceNameId: e.target.value, selectedVoiceName: e.target.value })}
-                  className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs outline-none font-medium"
-                >
-                  <option value="">
-                    {currentGenderPref === 'female'
-                      ? '👩 Otomatis (Suara Wanita Indonesia Terbaik)'
-                      : currentGenderPref === 'male'
-                      ? '👨 Otomatis (Suara Pria Indonesia Terbaik)'
-                      : '🌐 Otomatis (Sistem Terbaik)'}
-                  </option>
-                  {idVoices.map((voice, idx) => {
-                    const isFem = isFemaleVoice(voice);
-                    const isM = isMaleVoice(voice);
-                    const isHq = isHighQualityAnnouncerVoice(voice);
-                    return (
-                      <option key={idx} value={voice.name}>
-                        {isFem ? '👩 [Wanita] ' : isM ? '👨 [Pria] ' : ''}
-                        {isHq ? '⭐ ' : ''}
-                        {voice.name}
+            {/* 3. DEDICATED VOICE PICKERS (Browser TTS Fallback / Manual) */}
+            {currentVoiceEngine === 'browser-tts' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Indonesian Voice Picker */}
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      🇮🇩 Suara Khusus Bahasa Indonesia
+                    </label>
+                    <select
+                      value={settings.selectedVoiceNameId || settings.selectedVoiceName || ''}
+                      onChange={(e) => onUpdateSettings({ selectedVoiceNameId: e.target.value, selectedVoiceName: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs outline-none font-medium"
+                    >
+                      <option value="">
+                        {currentGenderPref === 'female'
+                          ? '👩 Otomatis (Suara Wanita Indonesia Terbaik)'
+                          : currentGenderPref === 'male'
+                          ? '👨 Otomatis (Suara Pria Indonesia Terbaik)'
+                          : '🌐 Otomatis (Sistem Terbaik)'}
                       </option>
-                    );
-                  })}
-                </select>
-              </div>
+                      {idVoices.map((voice, idx) => {
+                        const isFem = isFemaleVoice(voice);
+                        const isM = isMaleVoice(voice);
+                        const isHq = isHighQualityAnnouncerVoice(voice);
+                        return (
+                          <option key={idx} value={voice.name}>
+                            {isFem ? '👩 [Wanita] ' : isM ? '👨 [Pria] ' : ''}
+                            {isHq ? '⭐ ' : ''}
+                            {voice.name}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
 
-              {/* English Voice Picker */}
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                  🇬🇧 Suara Khusus Bahasa Inggris
-                </label>
-                <select
-                  value={settings.selectedVoiceNameEn || ''}
-                  onChange={(e) => onUpdateSettings({ selectedVoiceNameEn: e.target.value })}
-                  className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs outline-none font-medium"
-                >
-                  <option value="">
-                    {currentGenderPref === 'female'
-                      ? '👩 Otomatis (Suara Wanita Inggris Natural)'
-                      : currentGenderPref === 'male'
-                      ? '👨 Otomatis (Suara Pria Inggris Natural)'
-                      : '🌐 Otomatis (Sistem Terbaik)'}
-                  </option>
-                  {enVoices.map((voice, idx) => {
-                    const isFem = isFemaleVoice(voice);
-                    const isM = isMaleVoice(voice);
-                    const isHq = isHighQualityAnnouncerVoice(voice);
-                    return (
-                      <option key={idx} value={voice.name}>
-                        {isFem ? '👩 [Wanita] ' : isM ? '👨 [Pria] ' : ''}
-                        {isHq ? '⭐ ' : ''}
-                        {voice.name} ({voice.lang})
+                  {/* English Voice Picker */}
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      🇬🇧 Suara Khusus Bahasa Inggris
+                    </label>
+                    <select
+                      value={settings.selectedVoiceNameEn || ''}
+                      onChange={(e) => onUpdateSettings({ selectedVoiceNameEn: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs outline-none font-medium"
+                    >
+                      <option value="">
+                        {currentGenderPref === 'female'
+                          ? '👩 Otomatis (Suara Wanita Inggris Natural)'
+                          : currentGenderPref === 'male'
+                          ? '👨 Otomatis (Suara Pria Inggris Natural)'
+                          : '🌐 Otomatis (Sistem Terbaik)'}
                       </option>
-                    );
-                  })}
-                </select>
-              </div>
-            </div>
+                      {enVoices.map((voice, idx) => {
+                        const isFem = isFemaleVoice(voice);
+                        const isM = isMaleVoice(voice);
+                        const isHq = isHighQualityAnnouncerVoice(voice);
+                        return (
+                          <option key={idx} value={voice.name}>
+                            {isFem ? '👩 [Wanita] ' : isM ? '👨 [Pria] ' : ''}
+                            {isHq ? '⭐ ' : ''}
+                            {voice.name} ({voice.lang})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
 
-            {/* Pitch / Tone control */}
-            <div>
-              <div className="flex justify-between items-center text-xs font-semibold mb-1">
-                <span className="text-slate-500 dark:text-slate-400">Tinggi Nada Suara (Pitch / Kehangatan):</span>
-                <span className="font-mono text-indigo-500 dark:text-indigo-400 font-bold">{settings.voicePitch.toFixed(2)}x</span>
-              </div>
-              <input
-                type="range"
-                min="0.8"
-                max="1.3"
-                step="0.02"
-                value={settings.voicePitch}
-                onChange={(e) => onUpdateSettings({ voicePitch: parseFloat(e.target.value), announcerStyle: 'custom' })}
-                className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-              />
-              <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1">
-                <span>0.8x (Berat/Rendah)</span>
-                <span className="text-indigo-500 font-medium">1.05x (Optimal Suara Wanita Jernih)</span>
-                <span>1.3x (Tinggi/Melengking)</span>
-              </div>
-            </div>
+                {/* Pitch / Tone control */}
+                <div>
+                  <div className="flex justify-between items-center text-xs font-semibold mb-1">
+                    <span className="text-slate-500 dark:text-slate-400">Tinggi Nada Suara (Pitch / Kehangatan):</span>
+                    <span className="font-mono text-indigo-500 dark:text-indigo-400 font-bold">{settings.voicePitch.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.8"
+                    max="1.3"
+                    step="0.02"
+                    value={settings.voicePitch}
+                    onChange={(e) => onUpdateSettings({ voicePitch: parseFloat(e.target.value), announcerStyle: 'custom' })}
+                    className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                  />
+                  <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1">
+                    <span>0.8x (Berat/Rendah)</span>
+                    <span className="text-indigo-500 font-medium">1.05x (Optimal Suara Wanita Jernih)</span>
+                    <span>1.3x (Tinggi/Melengking)</span>
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Full Bell & Bilingual Speech Simulation Button */}
             <button

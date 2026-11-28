@@ -71,52 +71,58 @@ export const HeaderClock: React.FC<HeaderClockProps> = ({
     if (isSpeakingTime) return;
     setIsSpeakingTime(true);
     try {
+      const activeStyle = settings.announcerStyle || 'airport';
       if (settings.enablePagingChime !== false) {
-        const pDur = triggerPagingChime(settings.volume);
+        const pDur = triggerPagingChime(settings.volume, activeStyle);
         await new Promise((res) => setTimeout(res, pDur * 1000 + 200));
       }
       const phraseId = getTimeAnnouncementPhrase(time, 'id');
       const phraseEn = getTimeAnnouncementPhrase(time, 'en');
+      const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.96;
+      const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.92;
+      const commonOpts = {
+        voiceEngine: settings.voiceEngine || 'ai-announcer',
+        aiVoicePreset: settings.aiVoicePreset || 'Zephyr',
+        paAcousticEffect: settings.paAcousticEffect ?? true,
+        paReverbWet: settings.paReverbWet ?? 0.22,
+        pitch: settings.voicePitch,
+        volume: settings.volume,
+        announcerStyle: activeStyle,
+        genderPreference: settings.voiceGender || 'female',
+        allowBrowserFallback: true,
+      };
 
       if (settings.languageMode === 'en') {
         await speakAnnouncement(phraseEn, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameEn || settings.selectedVoiceName,
+          speed: speedEn,
           langHint: 'en',
-          announcerStyle: settings.announcerStyle,
         });
       } else if (settings.languageMode === 'bilingual') {
         await speakAnnouncement(phraseId, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
+          speed: speedId,
           langHint: 'id',
-          announcerStyle: settings.announcerStyle,
         });
         await new Promise((res) => setTimeout(res, 400));
         if (settings.enablePagingChime !== false) {
-          const pDur2 = triggerPagingChime(settings.volume);
+          const pDur2 = triggerPagingChime(settings.volume, activeStyle);
           await new Promise((res) => setTimeout(res, pDur2 * 1000 + 200));
         }
         await speakAnnouncement(phraseEn, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameEn || settings.selectedVoiceName,
+          speed: speedEn,
           langHint: 'en',
-          announcerStyle: settings.announcerStyle,
         });
       } else {
         await speakAnnouncement(phraseId, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
+          speed: speedId,
           langHint: 'id',
-          announcerStyle: settings.announcerStyle,
         });
       }
     } finally {

@@ -49,10 +49,14 @@ export default function App() {
     activePresetId: 'regular-senin-kamis',
     isAutoPlayEnabled: true,
     volume: 0.8,
-    voiceSpeed: 0.92,
-    voiceSpeedId: 0.95,
-    voiceSpeedEn: 0.90,
-    voicePitch: 1.05,
+    voiceEngine: 'ai-announcer',
+    aiVoicePreset: 'Zephyr',
+    paAcousticEffect: true,
+    paReverbWet: 0.22,
+    voiceSpeed: 0.96,
+    voiceSpeedId: 0.96,
+    voiceSpeedEn: 0.92,
+    voicePitch: 1.03,
     selectedVoiceName: '',
     selectedVoiceNameId: '',
     selectedVoiceNameEn: '',
@@ -61,10 +65,10 @@ export default function App() {
     wakeLockEnabled: true,
     repeatChimeCount: 1,
     languageMode: 'bilingual',
-    announcerStyle: 'formal',
+    announcerStyle: 'airport',
     enablePagingChime: true,
     includeTimeToAnnouncement: true,
-    timeAnnouncementDelaySeconds: 2.0,
+    timeAnnouncementDelaySeconds: 0.6,
   };
 
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -77,21 +81,30 @@ export default function App() {
             ? 'SMA Negeri 1 Majalaya Kabupaten Karawang'
             : parsed.schoolName;
 
+        const isFirstAiMigration = !parsed.voiceEngine;
+
         return {
           ...defaultSettings,
           ...parsed,
           schoolName: resolvedSchoolName,
-          voiceSpeedId: typeof parsed.voiceSpeedId === 'number' ? parsed.voiceSpeedId : (parsed.voiceSpeed || 0.95),
-          voiceSpeedEn: typeof parsed.voiceSpeedEn === 'number' ? parsed.voiceSpeedEn : (parsed.voiceSpeed ? Math.max(0.8, parsed.voiceSpeed - 0.02) : 0.90),
+          voiceEngine: parsed.voiceEngine || 'ai-announcer',
+          aiVoicePreset: parsed.aiVoicePreset || 'Zephyr',
+          paAcousticEffect: parsed.paAcousticEffect ?? true,
+          paReverbWet: typeof parsed.paReverbWet === 'number' ? parsed.paReverbWet : 0.22,
+          voiceSpeedId: typeof parsed.voiceSpeedId === 'number' ? parsed.voiceSpeedId : (parsed.voiceSpeed || 0.96),
+          voiceSpeedEn: typeof parsed.voiceSpeedEn === 'number' ? parsed.voiceSpeedEn : (parsed.voiceSpeed ? Math.max(0.8, parsed.voiceSpeed - 0.02) : 0.92),
           voiceGender: parsed.voiceGender || 'female',
           selectedVoiceNameId: parsed.selectedVoiceNameId || parsed.selectedVoiceName || '',
           selectedVoiceNameEn: parsed.selectedVoiceNameEn || parsed.selectedVoiceName || '',
           repeatChimeCount: Number(parsed.repeatChimeCount) || 1,
           languageMode: parsed.languageMode || 'bilingual',
-          announcerStyle: parsed.announcerStyle || 'formal',
+          announcerStyle: isFirstAiMigration ? 'airport' : (parsed.announcerStyle || 'airport'),
           enablePagingChime: parsed.enablePagingChime ?? true,
           includeTimeToAnnouncement: parsed.includeTimeToAnnouncement ?? true,
-          timeAnnouncementDelaySeconds: typeof parsed.timeAnnouncementDelaySeconds === 'number' ? parsed.timeAnnouncementDelaySeconds : 2.0,
+          timeAnnouncementDelaySeconds:
+            typeof parsed.timeAnnouncementDelaySeconds === 'number'
+              ? Math.min(parsed.timeAnnouncementDelaySeconds, 0.8)
+              : 0.6,
         };
       } catch (e) {}
     }
@@ -241,52 +254,58 @@ export default function App() {
   // Speak Current Time on Demand
   const handleSpeakCurrentTime = async () => {
     try {
+      const activeStyle = settings.announcerStyle || 'airport';
       if (settings.enablePagingChime !== false) {
-        const pDur = triggerPagingChime(settings.volume);
-        await new Promise((res) => setTimeout(res, pDur * 1000 + 200));
+        const pDur = triggerPagingChime(settings.volume, activeStyle);
+        await new Promise((res) => setTimeout(res, pDur * 1000 + 80));
       }
       const phraseId = getTimeAnnouncementPhrase(new Date(), 'id');
       const phraseEn = getTimeAnnouncementPhrase(new Date(), 'en');
+      const speedId = settings.voiceSpeedId ?? settings.voiceSpeed ?? 0.96;
+      const speedEn = settings.voiceSpeedEn ?? settings.voiceSpeed ?? 0.92;
+      const commonOpts = {
+        voiceEngine: settings.voiceEngine || 'ai-announcer',
+        aiVoicePreset: settings.aiVoicePreset || 'Zephyr',
+        paAcousticEffect: settings.paAcousticEffect ?? true,
+        paReverbWet: settings.paReverbWet ?? 0.22,
+        pitch: settings.voicePitch,
+        volume: settings.volume,
+        announcerStyle: activeStyle,
+        genderPreference: settings.voiceGender || 'female',
+        allowBrowserFallback: true,
+      };
 
       if (settings.languageMode === 'en') {
         await speakAnnouncement(phraseEn, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameEn || settings.selectedVoiceName,
+          speed: speedEn,
           langHint: 'en',
-          announcerStyle: settings.announcerStyle,
         });
       } else if (settings.languageMode === 'bilingual') {
         await speakAnnouncement(phraseId, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
+          speed: speedId,
           langHint: 'id',
-          announcerStyle: settings.announcerStyle,
         });
         await new Promise((res) => setTimeout(res, 400));
         if (settings.enablePagingChime !== false) {
-          const pDur2 = triggerPagingChime(settings.volume);
+          const pDur2 = triggerPagingChime(settings.volume, activeStyle);
           await new Promise((res) => setTimeout(res, pDur2 * 1000 + 200));
         }
         await speakAnnouncement(phraseEn, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameEn || settings.selectedVoiceName,
+          speed: speedEn,
           langHint: 'en',
-          announcerStyle: settings.announcerStyle,
         });
       } else {
         await speakAnnouncement(phraseId, {
-          voiceName: settings.selectedVoiceName,
-          speed: settings.voiceSpeed,
-          pitch: settings.voicePitch,
-          volume: settings.volume,
+          ...commonOpts,
+          voiceName: settings.selectedVoiceNameId || settings.selectedVoiceName,
+          speed: speedId,
           langHint: 'id',
-          announcerStyle: settings.announcerStyle,
         });
       }
     } catch (err) {
@@ -350,6 +369,10 @@ export default function App() {
               matchingBell.announcementText,
               {
                 volume: settings.volume,
+                voiceEngine: settings.voiceEngine,
+                aiVoicePreset: settings.aiVoicePreset,
+                paAcousticEffect: settings.paAcousticEffect,
+                paReverbWet: settings.paReverbWet,
                 voiceSpeed: settings.voiceSpeed,
                 voiceSpeedId: settings.voiceSpeedId,
                 voiceSpeedEn: settings.voiceSpeedEn,
@@ -364,6 +387,7 @@ export default function App() {
                 enablePagingChime: settings.enablePagingChime,
                 includeTimeToAnnouncement: settings.includeTimeToAnnouncement,
                 timeAnnouncementDelaySeconds: settings.timeAnnouncementDelaySeconds,
+                allowBrowserFallback: true,
               },
               matchingBell.announcementTextEn,
               matchingBell.languageMode,
@@ -604,6 +628,10 @@ export default function App() {
               selectedDay={selectedDay}
               onSelectDay={setSelectedDay}
               volume={settings.volume}
+              voiceEngine={settings.voiceEngine}
+              aiVoicePreset={settings.aiVoicePreset}
+              paAcousticEffect={settings.paAcousticEffect}
+              paReverbWet={settings.paReverbWet}
               selectedVoiceName={settings.selectedVoiceName}
               selectedVoiceNameId={settings.selectedVoiceNameId}
               selectedVoiceNameEn={settings.selectedVoiceNameEn}
@@ -641,6 +669,10 @@ export default function App() {
               selectedDay={selectedDay}
               onSelectDay={setSelectedDay}
               volume={settings.volume}
+              voiceEngine={settings.voiceEngine}
+              aiVoicePreset={settings.aiVoicePreset}
+              paAcousticEffect={settings.paAcousticEffect}
+              paReverbWet={settings.paReverbWet}
               selectedVoiceName={settings.selectedVoiceName}
               selectedVoiceNameId={settings.selectedVoiceNameId}
               selectedVoiceNameEn={settings.selectedVoiceNameEn}
@@ -691,14 +723,24 @@ export default function App() {
                   selectedDay={selectedDay}
                   onSelectDay={setSelectedDay}
                   volume={settings.volume}
+                  voiceEngine={settings.voiceEngine}
+                  aiVoicePreset={settings.aiVoicePreset}
+                  paAcousticEffect={settings.paAcousticEffect}
+                  paReverbWet={settings.paReverbWet}
                   selectedVoiceName={settings.selectedVoiceName}
+                  selectedVoiceNameId={settings.selectedVoiceNameId}
+                  selectedVoiceNameEn={settings.selectedVoiceNameEn}
                   voiceSpeed={settings.voiceSpeed}
+                  voiceSpeedId={settings.voiceSpeedId}
+                  voiceSpeedEn={settings.voiceSpeedEn}
                   voicePitch={settings.voicePitch}
+                  voiceGender={settings.voiceGender}
                   repeatChimeCount={settings.repeatChimeCount}
                   languageMode={settings.languageMode}
                   announcerStyle={settings.announcerStyle}
                   enablePagingChime={settings.enablePagingChime}
                   includeTimeToAnnouncement={settings.includeTimeToAnnouncement}
+                  timeAnnouncementDelaySeconds={settings.timeAnnouncementDelaySeconds}
                   theme={theme}
                 />
               </div>

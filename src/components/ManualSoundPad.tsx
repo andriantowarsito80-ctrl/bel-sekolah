@@ -14,10 +14,11 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
   onLogBell,
   theme,
 }) => {
-  const [selectedTone, setSelectedTone] = useState<SoundTone>('westminster');
+  const [selectedTone, setSelectedTone] = useState<SoundTone>('airport');
   const [customAnnouncementText, setCustomAnnouncementText] = useState<string>('');
   const [customAnnouncementTextEn, setCustomAnnouncementTextEn] = useState<string>('');
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
 
   const quickPresets = [
     {
@@ -59,11 +60,14 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
   ];
 
   const presetAnnouncements = [
+    {
+      id: 'Perhatian! Perhatian! Kepada seluruh siswa-siswi SMA Negeri 1 Majalaya Kabupaten Karawang, jam pelajaran pertama akan segera dimulai. Dipersilahkan memasuki ruang kelas masing-masing dengan tertib. Terima kasih.',
+      en: 'Attention please! Attention please! To all students of SMA Negeri 1 Majalaya, the first lesson is about to begin. Please proceed to your respective classrooms in an orderly manner. Thank you.',
+    },
     { id: 'Saat ini waktu menunjukkan pukul 06:00 WIB. Pintu gerbang sekolah telah dibuka, selamat pagi kepada seluruh warga sekolah.', en: 'The time is 6:00 AM. School gates are now open. Good morning to all students and teachers.' },
     { id: 'Saat ini waktu menunjukkan pukul 07:00 WIB. Jam pelajaran pertama resmi dimulai, selamat belajar.', en: 'The time is 7:00 AM. The first lesson is officially starting, have a great study session.' },
     { id: 'Panggilan kepada ketua kelas seluruh tingkat, harap menuju ke ruang tata usaha.', en: 'Calling all class leaders, please proceed to the administration office.' },
     { id: 'Diberitahukan kepada seluruh Bapak Ibu Guru, rapat mingguan akan dimulai di ruang guru.', en: 'Attention all teachers, the weekly meeting will start in the teachers room.' },
-    { id: 'Mobil dengan nomor polisi B 1234 ABC, dimohon memindahkan kendaraannya.', en: 'Car with license plate B 1234 ABC, please move your vehicle.' },
     { id: 'Waktu Istirahat telah selesai. Dimohon para siswa segera kembali ke kelas.', en: 'Break time is over. All students please return to class immediately.' },
   ];
 
@@ -76,6 +80,7 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
   ) => {
     if (isPlaying) return;
     setIsPlaying(true);
+    setTtsNotice(null);
 
     try {
       onLogBell(title, tone, text, type);
@@ -84,6 +89,10 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
         text,
         {
           volume: settings.volume,
+          voiceEngine: settings.voiceEngine,
+          aiVoicePreset: settings.aiVoicePreset,
+          paAcousticEffect: settings.paAcousticEffect,
+          paReverbWet: settings.paReverbWet,
           voiceSpeed: settings.voiceSpeed,
           voiceSpeedId: settings.voiceSpeedId,
           voiceSpeedEn: settings.voiceSpeedEn,
@@ -98,6 +107,8 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
           enablePagingChime: settings.enablePagingChime,
           includeTimeToAnnouncement: settings.includeTimeToAnnouncement,
           timeAnnouncementDelaySeconds: settings.timeAnnouncementDelaySeconds,
+          allowBrowserFallback: true,
+          onError: (msg) => setTtsNotice(msg),
         },
         textEn
       );
@@ -109,6 +120,7 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
   const handleBroadcastCustomSpeech = async () => {
     if (!customAnnouncementText.trim() || isPlaying) return;
     setIsPlaying(true);
+    setTtsNotice(null);
 
     try {
       onLogBell('Pengumuman Suara Langsung', selectedTone, customAnnouncementText, 'masuk');
@@ -117,6 +129,10 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
         customAnnouncementText,
         {
           volume: settings.volume,
+          voiceEngine: settings.voiceEngine,
+          aiVoicePreset: settings.aiVoicePreset,
+          paAcousticEffect: settings.paAcousticEffect,
+          paReverbWet: settings.paReverbWet,
           voiceSpeed: settings.voiceSpeed,
           voiceSpeedId: settings.voiceSpeedId,
           voiceSpeedEn: settings.voiceSpeedEn,
@@ -131,6 +147,8 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
           enablePagingChime: settings.enablePagingChime,
           includeTimeToAnnouncement: settings.includeTimeToAnnouncement,
           timeAnnouncementDelaySeconds: settings.timeAnnouncementDelaySeconds,
+          allowBrowserFallback: true,
+          onError: (msg) => setTtsNotice(msg),
         },
         customAnnouncementTextEn
       );
@@ -262,6 +280,20 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
           ))}
         </div>
 
+        {/* TTS Notice if fallback triggered */}
+        {ttsNotice && (
+          <div className="mb-3 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] flex items-center justify-between gap-2">
+            <span>⚠️ {ttsNotice} (Beralih sementara ke suara Browser TTS)</span>
+            <button
+              type="button"
+              onClick={() => setTtsNotice(null)}
+              className="font-bold underline shrink-0"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+
         {/* Action Button */}
         <div className="flex justify-end gap-2">
           <button
@@ -270,7 +302,7 @@ export const ManualSoundPad: React.FC<ManualSoundPadProps> = ({
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-2 transition-all disabled:opacity-50 shadow-md shadow-indigo-600/20"
           >
             <Send className="w-4 h-4" />
-            <span>Bunyikan Pengumuman Suara</span>
+            <span>{isPlaying ? 'Menyiapkan & Membunyikan...' : 'Bunyikan Pengumuman Suara'}</span>
           </button>
         </div>
       </div>

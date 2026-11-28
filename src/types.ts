@@ -22,6 +22,10 @@ export type AnnouncerStyle = 'formal' | 'airport' | 'radio' | 'gentle' | 'custom
 
 export type VoiceGenderPreference = 'female' | 'male' | 'all';
 
+export type VoiceEngineType = 'ai-announcer' | 'browser-tts';
+
+export type AiVoicePreset = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
+
 export interface BellScheduleItem {
   id: string;
   time: string; // HH:mm format (e.g. "07:00")
@@ -60,6 +64,10 @@ export interface AppSettings {
   activePresetId: string;
   isAutoPlayEnabled: boolean;
   volume: number; // 0.0 to 1.0
+  voiceEngine?: VoiceEngineType; // 'ai-announcer' (Gemini TTS like video) | 'browser-tts'
+  aiVoicePreset?: AiVoicePreset; // 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir'
+  paAcousticEffect?: boolean; // Terminal/Hall PA speaker warmth + subtle reverb
+  paReverbWet?: number; // 0.0 to 0.45 subtle hall resonance
   voiceSpeed: number; // legacy fallback (0.5 to 1.5)
   voiceSpeedId?: number; // 0.5 to 1.5 (Kecepatan Suara Bahasa Indonesia)
   voiceSpeedEn?: number; // 0.5 to 1.5 (Kecepatan Suara Bahasa Asing / Inggris)

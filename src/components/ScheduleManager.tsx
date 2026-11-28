@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Calendar, Plus, Edit2, Trash2, Download, Upload, Check, X, Clock, Play, Volume2, Copy, FileText, Filter, Tag, FileSpreadsheet, HelpCircle, FileCheck, AlertTriangle, Globe } from 'lucide-react';
-import { BellScheduleItem, DayOfWeek, SoundTone, BellType, SchedulePreset, LanguageMode, AnnouncerStyle, VoiceGenderPreference } from '../types';
+import { BellScheduleItem, DayOfWeek, SoundTone, BellType, SchedulePreset, LanguageMode, AnnouncerStyle, VoiceGenderPreference, VoiceEngineType, AiVoicePreset } from '../types';
 import { triggerTone, speakAnnouncement, playFullBellSequence } from '../utils/audioSynthesizer';
 
 interface ScheduleManagerProps {
@@ -12,6 +12,10 @@ interface ScheduleManagerProps {
   selectedDay: DayOfWeek;
   onSelectDay: (day: DayOfWeek) => void;
   volume: number;
+  voiceEngine?: VoiceEngineType;
+  aiVoicePreset?: AiVoicePreset;
+  paAcousticEffect?: boolean;
+  paReverbWet?: number;
   selectedVoiceName: string;
   selectedVoiceNameId?: string;
   selectedVoiceNameEn?: string;
@@ -40,6 +44,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   selectedDay,
   onSelectDay,
   volume,
+  voiceEngine,
+  aiVoicePreset,
+  paAcousticEffect,
+  paReverbWet,
   selectedVoiceName,
   selectedVoiceNameId,
   selectedVoiceNameEn,
@@ -460,6 +468,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       item.announcementText,
       {
         volume: volume,
+        voiceEngine: voiceEngine,
+        aiVoicePreset: aiVoicePreset,
+        paAcousticEffect: paAcousticEffect,
+        paReverbWet: paReverbWet,
         voiceSpeed: voiceSpeed,
         voiceSpeedId: voiceSpeedId,
         voiceSpeedEn: voiceSpeedEn,
@@ -474,6 +486,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         enablePagingChime: enablePagingChime,
         includeTimeToAnnouncement: includeTimeToAnnouncement,
         timeAnnouncementDelaySeconds: timeAnnouncementDelaySeconds,
+        allowBrowserFallback: true,
+        onError: (msg) => showToast(msg),
       },
       item.announcementTextEn,
       item.languageMode,
